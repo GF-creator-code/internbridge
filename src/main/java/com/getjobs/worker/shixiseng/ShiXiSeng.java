@@ -51,6 +51,9 @@ public class ShiXiSeng {
     /** 出现登录弹窗时置 true，中断本次投递 */
     private volatile boolean loginRequired = false;
 
+    /** 实习僧每日投递上限（200 次/日）触顶时置 true，中断本次投递 */
+    private volatile boolean dailyLimitReached = false;
+
     private static final int MAX_PAGE = 20;
 
     private final ShixisengService shixisengService;
@@ -91,6 +94,7 @@ public class ShiXiSeng {
         log.info("全局黑名单已加载：公司 {} 项 / 职位 {} 项", blackCompanies.size(), blackJobs.size());
         resultList.clear();
         loginRequired = false;
+        dailyLimitReached = false;
         log.info("实习僧准备工作完成");
     }
 
@@ -105,8 +109,8 @@ public class ShiXiSeng {
 
         try {
             for (String keyword : config.getKeywords()) {
-                if (shouldStop() || loginRequired) {
-                    sendProgress("用户取消投递或需要登录", null, null);
+                if (shouldStop() || loginRequired || dailyLimitReached) {
+                    sendProgress(dailyLimitReached ? "已达实习僧每日投递上限（200次），任务中止" : "用户取消投递或需要登录", null, null);
                     break;
                 }
                 deliverByKeyword(keyword);
@@ -136,7 +140,7 @@ public class ShiXiSeng {
      * 按关键词投递
      */
     private void deliverByKeyword(String keyword) {
-        if (loginRequired) {
+        if (loginRequired || dailyLimitReached) {
             return;
         }
 
@@ -168,7 +172,7 @@ public class ShiXiSeng {
 
             int pageNum = 1;
             while (pageNum <= MAX_PAGE) {
-                if (shouldStop() || loginRequired) {
+                if (shouldStop() || loginRequired || dailyLimitReached) {
                     sendProgress("用户取消投递或需要登录", null, null);
                     return;
                 }
@@ -289,7 +293,7 @@ public class ShiXiSeng {
 
             // 逐个在新标签页打开详情并投递（保持列表页翻页状态）
             for (PageJob pj : jobs) {
-                if (shouldStop() || loginRequired) {
+                if (shouldStop() || loginRequired || dailyLimitReached) {
                     sendProgress("用户取消投递或需要登录", null, null);
                     return false;
                 }
@@ -626,6 +630,24 @@ public class ShiXiSeng {
                 }
             } catch (Exception e) {
                 log.warn("点击确认投递失败: {}", e.getMessage());
+            }
+
+            // 实习僧每日投递上限 200 次：超限后点确认会弹「投递失败 / 当日投递超过200次，请明日再试」。
+            // 此时投递弹窗已关闭，不能把 confirmed 当成功，否则会把失败记录误标成已投递并一直空跑。
+            if (containsText(detail, "投递失败")) {
+                boolean quota = containsText(detail, "当日投递超过") || containsText(detail, "明日再试");
+                if (quota) {
+                    dailyLimitReached = true;
+                    log.warn("已达实习僧每日投递上限（200次/日），本次任务将中止：internId={}", pj.internId);
+                } else {
+                    log.warn("投递失败弹窗：internId={}，title={}", pj.internId, pj.jobTitle);
+                }
+                try {
+                    Locator back = detail.locator("text=返回").first();
+                    if (back.count() > 0) back.click(new Locator.ClickOptions().setTimeout(2000));
+                } catch (Exception ignored) {
+                }
+                return false;
             }
 
             boolean success = detail.locator(Locators.DELIVERED_BTN).count() > 0

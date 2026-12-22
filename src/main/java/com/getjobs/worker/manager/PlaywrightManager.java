@@ -314,6 +314,35 @@ public class PlaywrightManager {
         runOnPlaywright(this::initInternal);
     }
 
+    /** 本机没装 Google Chrome 时，回退到 Playwright 自带的 Chromium 可执行文件。 */
+    private static Path resolveBrowserExecutable() {
+        String local = System.getenv("LOCALAPPDATA");
+        String[] chromeCandidates = {
+                local == null ? null : local + "\\Google\\Chrome\\Application\\chrome.exe",
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+                "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
+        };
+        for (String c : chromeCandidates) {
+            if (c != null && Files.exists(Path.of(c))) return Path.of(c);
+        }
+        if (local != null) {
+            Path pw = Path.of(local, "ms-playwright");
+            if (Files.isDirectory(pw)) {
+                try (java.util.stream.Stream<Path> s = Files.list(pw)) {
+                    java.util.Optional<Path> exe = s
+                            .filter(Files::isDirectory)
+                            .filter(d -> d.getFileName().toString().startsWith("chromium-"))
+                            .map(d -> d.resolve("chrome-win64").resolve("chrome.exe"))
+                            .filter(Files::exists)
+                            .findFirst();
+                    if (exe.isPresent()) return exe.get();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        throw new IllegalStateException("找不到可用的 Chrome / Playwright Chromium 浏览器");
+    }
+
     private void initInternal() {
         if (isInitialized()) {
             return;
@@ -334,7 +363,7 @@ public class PlaywrightManager {
             // 而不是 launch() + newContext()。登录态直接落盘到 USER_DATA_DIR。
             context = playwright.chromium().launchPersistentContext(USER_DATA_DIR,
                     new BrowserType.LaunchPersistentContextOptions()
-                            .setChannel("chrome")   // 用本机真实 Chrome，而不是 Chromium
+                            .setExecutablePath(resolveBrowserExecutable())   // 本机 Chrome 优先，缺失时回退 Playwright Chromium
                             .setHeadless(false)     // 无头必被检测
                             .setSlowMo(50)          // 放慢操作速度，便于调试
                             .setViewportSize(null)  // 不锁视口，用窗口实际大小
