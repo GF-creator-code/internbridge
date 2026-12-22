@@ -69,12 +69,28 @@ public final class KeywordFilter {
     }
 
     /**
+     * 实习僧等站点会在标题里插入私用区（PUA, U+E000–U+F8FF）字体反爬字符，
+     * 把「设计」「运营」等词拆开，导致 contains 匹配不到（排除词失效）。
+     * 匹配前先剥掉这些字符。
+     */
+    public static String stripPrivateUse(String s) {
+        if (s == null) return null;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= '\uE000' && c <= '\uF8FF') || c == '\uFEFF' || c == '\uFFFD') continue;
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    /**
      * 标题必含判断：includes 为空 → 不限制（true）；否则标题须包含其中任意一个词。
      */
     public static boolean matchesInclude(String title, List<String> includes) {
         if (includes == null || includes.isEmpty()) return true;
         if (title == null) return false;
-        String t = title;
+        String t = stripPrivateUse(title);
         for (String kw : includes) {
             if (kw != null && !kw.isEmpty() && t.contains(kw)) return true;
         }
@@ -86,14 +102,16 @@ public final class KeywordFilter {
      */
     public static boolean matchesExclude(String title, String company, List<String> excludes) {
         if (excludes == null || excludes.isEmpty()) return false;
-        if (title != null) {
+        String t = stripPrivateUse(title);
+        String c = stripPrivateUse(company);
+        if (t != null) {
             for (String kw : excludes) {
-                if (kw != null && !kw.isEmpty() && title.contains(kw)) return true;
+                if (kw != null && !kw.isEmpty() && t.contains(kw)) return true;
             }
         }
-        if (company != null) {
+        if (c != null) {
             for (String kw : excludes) {
-                if (kw != null && !kw.isEmpty() && company.contains(kw)) return true;
+                if (kw != null && !kw.isEmpty() && c.contains(kw)) return true;
             }
         }
         return false;
@@ -103,12 +121,14 @@ public final class KeywordFilter {
     public static String hitExcludeWord(String title, String company, List<String> excludes) {
         if (excludes == null || excludes.isEmpty()) return null;
         List<String> texts = new ArrayList<>();
-        if (title != null && !title.isEmpty()) texts.add(title);
-        if (company != null && !company.isEmpty()) texts.add(company);
+        String t = stripPrivateUse(title);
+        String c = stripPrivateUse(company);
+        if (t != null && !t.isEmpty()) texts.add(t);
+        if (c != null && !c.isEmpty()) texts.add(c);
         for (String kw : excludes) {
             if (kw == null || kw.isEmpty()) continue;
-            for (String t : texts) {
-                if (t.contains(kw)) return kw;
+            for (String text : texts) {
+                if (text.contains(kw)) return kw;
             }
         }
         return null;
