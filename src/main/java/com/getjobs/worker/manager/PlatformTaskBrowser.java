@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -163,7 +164,7 @@ public class PlatformTaskBrowser {
         }
         runner.context = runner.playwright.chromium().launchPersistentContext(userDataDir,
                 new BrowserType.LaunchPersistentContextOptions()
-                        .setChannel("chrome")
+                        .setExecutablePath(resolveBrowserExecutable())
                         .setHeadless(false)
                         .setSlowMo(30)
                         .setViewportSize(null)
@@ -306,5 +307,34 @@ public class PlatformTaskBrowser {
             log.warn("解析 Cookie JSON 失败: {}", e.getMessage());
         }
         return cookies;
+    }
+
+    /** 本机没装 Google Chrome 时，回退到 Playwright 自带的 Chromium 可执行文件。 */
+    private static Path resolveBrowserExecutable() {
+        String local = System.getenv("LOCALAPPDATA");
+        String[] chromeCandidates = {
+                local == null ? null : local + "\\Google\\Chrome\\Application\\chrome.exe",
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+                "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
+        };
+        for (String c : chromeCandidates) {
+            if (c != null && Files.exists(Path.of(c))) return Path.of(c);
+        }
+        if (local != null) {
+            Path pw = Path.of(local, "ms-playwright");
+            if (Files.isDirectory(pw)) {
+                try (java.util.stream.Stream<Path> s = Files.list(pw)) {
+                    java.util.Optional<Path> exe = s
+                            .filter(Files::isDirectory)
+                            .filter(d -> d.getFileName().toString().startsWith("chromium-"))
+                            .map(d -> d.resolve("chrome-win64").resolve("chrome.exe"))
+                            .filter(Files::exists)
+                            .findFirst();
+                    if (exe.isPresent()) return exe.get();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        throw new IllegalStateException("找不到可用的 Chrome / Playwright Chromium 浏览器");
     }
 }
