@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.getjobs.application.entity.CookieEntity;
 import com.getjobs.application.service.CookieService;
+import com.getjobs.worker.utils.BrowserResolver;
 import com.microsoft.playwright.*;
 import com.microsoft.playwright.options.Cookie;
 import com.microsoft.playwright.options.WaitUntilState;
@@ -314,34 +315,12 @@ public class PlaywrightManager {
         runOnPlaywright(this::initInternal);
     }
 
-    /** 本机没装 Google Chrome 时，回退到 Playwright 自带的 Chromium 可执行文件。 */
-    private static Path resolveBrowserExecutable() {
-        String local = System.getenv("LOCALAPPDATA");
-        String[] chromeCandidates = {
-                local == null ? null : local + "\\Google\\Chrome\\Application\\chrome.exe",
-                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-                "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
-        };
-        for (String c : chromeCandidates) {
-            if (c != null && Files.exists(Path.of(c))) return Path.of(c);
-        }
-        if (local != null) {
-            Path pw = Path.of(local, "ms-playwright");
-            if (Files.isDirectory(pw)) {
-                try (java.util.stream.Stream<Path> s = Files.list(pw)) {
-                    java.util.Optional<Path> exe = s
-                            .filter(Files::isDirectory)
-                            .filter(d -> d.getFileName().toString().startsWith("chromium-"))
-                            .map(d -> d.resolve("chrome-win64").resolve("chrome.exe"))
-                            .filter(Files::exists)
-                            .findFirst();
-                    if (exe.isPresent()) return exe.get();
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        throw new IllegalStateException("找不到可用的 Chrome / Playwright Chromium 浏览器");
-    }
+    /**
+     * 共享浏览器窗口模式：normal（默认，最大化显示）/ offscreen（移出屏幕，静默运行，
+     * 需要扫码时从任务栏调出）。用环境变量 INTERNBRIDGE_SHARED_WINDOW 或 -Dinternbridge.shared-window 设置。
+     */
+    @org.springframework.beans.factory.annotation.Value("${internbridge.shared-window:normal}")
+    private String sharedWindowMode;
 
     private void initInternal() {
         if (isInitialized()) {
@@ -352,8 +331,15 @@ public class PlaywrightManager {
         log.info("========================================");
 
         try {
+            // 浏览器适配：优先用本机主流浏览器（Chrome / Edge / Brave / Opera / Vivaldi / Chromium / ...），
+            // 都没有就退 Playwright 自带 Chromium / Firefox / WebKit
+            BrowserResolver.Choice browser = BrowserResolver.resolve();
+            log.info("✓ 浏览器适配: {} (engine={}, exe={})", browser.label(), browser.engine(),
+                    browser.executable() == null ? "Playwright 自带" : browser.executable());
+
             // 启动Playwright，driver 指向 patchright（见 build.gradle.kts 的 installPatchrightDriver）
-            playwright = createPlaywright();
+            // —— 只有 Chromium 系才用 patchright；Firefox / WebKit 必须走官方 driver
+            playwright = createPlaywright(browser);
             log.info("✓ Playwright引擎已启动 (driver: {})", describeDriver());
 
             // 清掉上次的"崩溃退出"标记，双保险（命令行标志偶尔不生效）
@@ -361,34 +347,56 @@ public class PlaywrightManager {
 
             // 用持久化上下文启动：Patchright 官方明确要求用 launchPersistentContext，
             // 而不是 launch() + newContext()。登录态直接落盘到 USER_DATA_DIR。
-            context = playwright.chromium().launchPersistentContext(USER_DATA_DIR,
-                    new BrowserType.LaunchPersistentContextOptions()
-                            .setExecutablePath(resolveBrowserExecutable())   // 本机 Chrome 优先，缺失时回退 Playwright Chromium
-                            .setHeadless(false)     // 无头必被检测
-                            .setSlowMo(50)          // 放慢操作速度，便于调试
-                            .setViewportSize(null)  // 不锁视口，用窗口实际大小
-                            .setChromiumSandbox(true) // 不加 --no-sandbox：它本身就是自动化特征
-                            .setArgs(List.of(
-                                    "--start-maximized",
-                                    // Patchright 会加 --disable-blink-features=AutomationControlled，
-                                    // Chrome 因此弹"不受支持的命令行标记"黄条，用 --test-type 抑制
-                                    "--test-type",
-                                    // 上次非正常退出（IDEA 停止按钮、崩溃、kill）后，Chrome 会弹
-                                    // "要恢复页面吗？"模态框。那个框会挂起所有 CDP 页面操作，
-                                    // 表现为 navigate 永远不返回、连超时都不触发，整个初始化焊死。
-                                    "--disable-session-crashed-bubble",
-                                    "--hide-crash-restore-bubble",
-                                    "--no-first-run",
-                                    "--no-default-browser-check",
-                                    // 强制直连，不走系统代理（代理出口 IP 更容易被风控标记）
-                                    "--no-proxy-server",
-                                    "--proxy-bypass-list=*",
-                                    // 把 navigator.webdriver 压成 false。
-                                    // patchright 的 driver 会自动加这个标志，但它的超时机制是坏的
-                                    // （navigate/isVisible/waitForLoadState 的 timeout 全部失效，
-                                    // 会把线程无限期挂死）；用官方 driver 就得自己加。
-                                    "--disable-blink-features=AutomationControlled"
-                            )));
+            boolean sharedOffscreen = "offscreen".equalsIgnoreCase(sharedWindowMode) || "headless".equalsIgnoreCase(sharedWindowMode);
+            BrowserType.LaunchPersistentContextOptions launchOptions = new BrowserType.LaunchPersistentContextOptions()
+                    .setHeadless("headless".equalsIgnoreCase(sharedWindowMode))     // 无头易被检测，默认仍是有头
+                    .setSlowMo(50)          // 放慢操作速度，便于调试
+                    .setViewportSize(null); // 不锁视口，用窗口实际大小
+            BrowserType engine;
+            if (browser.engine() == BrowserResolver.Engine.FIREFOX) {
+                engine = playwright.firefox();
+            } else if (browser.engine() == BrowserResolver.Engine.WEBKIT) {
+                engine = playwright.webkit();
+            } else {
+                engine = playwright.chromium();
+                launchOptions.setExecutablePath(browser.executable());
+                launchOptions.setChromiumSandbox(true); // 不加 --no-sandbox：它本身就是自动化特征
+                java.util.List<String> sharedArgs = new java.util.ArrayList<>(List.of(
+                        "--start-maximized",
+                        // Patchright 会加 --disable-blink-features=AutomationControlled，
+                        // Chrome 因此弹"不受支持的命令行标记"黄条，用 --test-type 抑制
+                        "--test-type",
+                        // 上次非正常退出（IDEA 停止按钮、崩溃、kill）后，Chrome 会弹
+                        // "要恢复页面吗？"模态框。那个框会挂起所有 CDP 页面操作，
+                        // 表现为 navigate 永远不返回、连超时都不触发，整个初始化焊死。
+                        "--disable-session-crashed-bubble",
+                        "--hide-crash-restore-bubble",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        // 强制直连，不走系统代理（代理出口 IP 更容易被风控标记）
+                        "--no-proxy-server",
+                        "--proxy-bypass-list=*",
+                        // 把 navigator.webdriver 压成 false。
+                        // patchright 的 driver 会自动加这个标志，但它的超时机制是坏的
+                        // （navigate/isVisible/waitForLoadState 的 timeout 全部失效，
+                        // 会把线程无限期挂死）；用官方 driver 就得自己加。
+                        "--disable-blink-features=AutomationControlled"
+                ));
+                if (sharedOffscreen) {
+                    // 静默模式：窗口留在正常位置，启动后由 WindowController 通过 CDP 最小化到任务栏
+                    //（不再移到 -32000，保证任务栏图标点开能正常查看）
+                    sharedArgs.remove("--start-maximized");
+                    sharedArgs.add("--window-size=1680,1050");
+                    sharedArgs.add("--disable-background-timer-throttling");
+                    sharedArgs.add("--disable-backgrounding-occluded-windows");
+                    sharedArgs.add("--disable-renderer-backgrounding");
+                }
+                launchOptions.setArgs(sharedArgs);
+            }
+            context = engine.launchPersistentContext(USER_DATA_DIR, launchOptions);
+            if (sharedOffscreen) {
+                com.getjobs.worker.utils.WindowController.start("shared", context);
+            }
             // 刻意不设置 UserAgent：伪造 UA 只改字符串，改不了 navigator.platform 和
             // navigator.userAgentData，反而制造出"UA 说 Mac、platform 说 Win32"这种致命矛盾。
             browserClosed = false;
@@ -398,7 +406,7 @@ public class PlaywrightManager {
                 browserClosed = true;
                 log.warn("检测到浏览器已关闭，下次操作会自动重新初始化");
             });
-            log.info("✓ Chrome已启动（持久化上下文: {}）", USER_DATA_DIR);
+            log.info("✓ 浏览器已启动: {}（持久化上下文: {}）", browser.label(), USER_DATA_DIR);
             log.info("✓ BrowserContext已创建（所有平台共享）");
 
             // 顺序创建所有Page（避免并发创建Page导致的竞态条件）
@@ -477,15 +485,21 @@ public class PlaywrightManager {
      * 会静默退回官方 driver-bundle，反检测全部失效。所以这里自己找一遍，
      * 保证不管用什么方式启动，跑的都是 patchright。
      */
-    private Playwright createPlaywright() {
-        if (System.getProperty("playwright.cli.dir") == null) {
-            Path driverDir = locatePatchrightDriver();
-            if (driverDir != null) {
-                System.setProperty("playwright.cli.dir", driverDir.toString());
-            } else {
-                log.warn("未找到 patchright driver，将退回官方 driver-bundle（反检测能力大幅下降）。"
-                        + "请先执行: gradlew installPatchrightDriver");
+    private Playwright createPlaywright(BrowserResolver.Choice browser) {
+        boolean chromium = browser != null && browser.engine() == BrowserResolver.Engine.CHROMIUM;
+        if (chromium) {
+            if (System.getProperty("playwright.cli.dir") == null) {
+                Path driverDir = locatePatchrightDriver();
+                if (driverDir != null) {
+                    System.setProperty("playwright.cli.dir", driverDir.toString());
+                } else {
+                    log.warn("未找到 patchright driver，将退回官方 driver-bundle（反检测能力大幅下降）。"
+                            + "请先执行: gradlew installPatchrightDriver");
+                }
             }
+        } else {
+            // Firefox / WebKit 必须走官方 driver：清掉 patchright 的 cli.dir，避免 Playwright.create() 用它
+            System.clearProperty("playwright.cli.dir");
         }
 
         Map<String, String> env = new HashMap<>();
@@ -1672,6 +1686,27 @@ public class PlaywrightManager {
             if (offerTodayPage == null) {
                 return false;
             }
+            // 1) 优先看站点写在 localStorage 的登录标记：登录后首页并不一定渲染
+            //    img[alt='avatar']，只看头像会误判未登录（实测重启后 cookie 还在、
+            //    localStorage 的 __otd_is_user_logined__=true，但头像元素不存在）。
+            try {
+                Object flag = offerTodayPage.evaluate(
+                        "() => { try { return localStorage.getItem('__otd_is_user_logined__'); } catch (e) { return null; } }");
+                if (flag != null) {
+                    String f = String.valueOf(flag).trim();
+                    if ("true".equalsIgnoreCase(f)) {
+                        Locator loginBtn = offerTodayPage.locator("button:has-text('登入')").first();
+                        boolean loginBtnVisible = loginBtn.count() > 0 && isVisibleQuick(loginBtn);
+                        if (!loginBtnVisible) {
+                            return true;
+                        }
+                    } else if ("false".equalsIgnoreCase(f)) {
+                        return false;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            // 2) 兜底：页面上没有「登入」按钮且有可见头像才视为已登录
             Locator loginBtn = offerTodayPage.locator("button:has-text('登入')").first();
             if (loginBtn.count() > 0 && isVisibleQuick(loginBtn)) {
                 return false;

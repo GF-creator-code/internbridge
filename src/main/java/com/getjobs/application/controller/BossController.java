@@ -73,12 +73,8 @@ public class BossController {
     public ResponseEntity<Map<String, Object>> startBoss() {
         Map<String, Object> response = new HashMap<>();
         try {
-            if (!playwrightManager.isLoggedIn("boss")) {
-                response.put("success", false);
-                response.put("message", "请先登录Boss直聘");
-                response.put("status", "not_logged_in");
-                return ResponseEntity.badRequest().body(response);
-            }
+            // 登录态不再在这里拦死：共享浏览器可能根本没初始化（isLoggedIn 恒为 false），
+            // 真正的登录校验交给任务浏览器的预热——未登录时它会弹出 Boss 登录页等扫码。
             if (bossJobService.isRunning()) {
                 long seconds = bossJobService.runningForMillis() / 1000;
                 response.put("success", false);

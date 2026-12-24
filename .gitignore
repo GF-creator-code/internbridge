@@ -85,3 +85,14 @@ stop-at-1730.ps1
 
 # logs
 *.log
+
+# 网申自动填充：申请人资料附件与调试截图（含隐私信息，绝不能提交）
+profile-files/
+debug-shots/
+# 微信桥接运行时状态与下载文件
+wechat-bridge/processed.json
+wechat-bridge/downloaded/
+
+# 本地交接文档与临时探测脚本（含个人资料/本地路径，绝不入库）
+交接文档-*.md
+scripts/probe-*.mjs

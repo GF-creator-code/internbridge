@@ -16,19 +16,23 @@
 
 面向同时找香港与内地职位的求职者。你可以用同一份技能介绍核对两地职位要求，在各平台查看岗位、投递进度和原站链接。InternBridge 在自己的电脑上运行。本项目基于 [loks666/get_jobs](https://github.com/loks666/get_jobs) 二次开发，沿用上游的 PolyForm Noncommercial 许可。
 
-- **🌐 七平台覆盖**：Boss直聘、实习僧、智联招聘、猎聘、51job、JobsDB（香港）、OfferToday（香港），每平台独立配置页 + 投递分析标签页。
+- **🌐 十一平台覆盖**：Boss直聘、实习僧、智联招聘、猎聘、51job、JobsDB（香港）、OfferToday（香港）、CTgoodjobs（香港）、eFinancialCareers（香港）、牛客网（内地校园）、应届生（内地校园）；每平台独立配置页 + 投递分析标签页，4 个新平台共享通用 Board 采集引擎。
 - **🚀 平台级并发**：每个平台独立 Playwright 实例 + 持久化浏览器 profile + 独立执行线程，多平台同时投递互不阻塞；Cookie 任务前后自动注入与回写。
-- **🧩 通用关键词过滤（新增平台）**：`标题必含 / 排除关键词` 双列表机制（`KeywordFilter`），实习僧 / OfferToday / JobsDB 三个新增平台使用；规则作为配置数据存在各平台配置页，**改规则不改代码**。Boss 保持上游原版过滤逻辑。
-- **🤖 AI 智能打招呼**：接入 OpenAI 兼容接口，按岗位 JD 自动生成打招呼语 / Cover Letter，可按平台开关，失败回退固定模板。
+- **🧩 通用关键词过滤**：`标题必含 / 排除关键词` 双列表机制（`KeywordFilter` + `BoardSpec`），实习僧 / OfferToday / JobsDB 及 4 个新平台共用；规则作为配置数据存在各平台配置页，**改规则不改代码**。Boss 保持上游原版过滤逻辑。
+- **🤖 AI 智能打招呼**：接入 OpenAI 兼容接口，按岗位 JD 自动生成打招呼语 / Cover Letter（香港站英文、内地校园中文招呼语），可按平台开关，失败回退固定模板。
 - **📷 图片简历**：Boss直聘 发送打招呼语后自动追加图片简历，先发为敬。
 - **🛡️ 多层过滤闸**：**全局黑名单**（公司/职位/招聘者，Boss + 实习僧 + OfferToday + JobsDB 共用，在「设置中心 → 全局规则」维护）、HR 活跃度、公司规模、工作形式限定、单关键词投递上限，层层把关。
 - **💬 可选重复沟通**：向已沟通 Boss 二次跟进的消息池，随机抽取发送，默认关闭，网页端自由编辑。
 - **📊 数据看板与日报**：跨平台汇总采集、投递、进度与回复，每天固定时段生成日报；各平台另有独立的投递分析标签页，SSE 实时推送状态。
+- **📝 网申自动填充（`/applyform.html`）**：申请人资料库（敏感字段脱敏）+ 通用表单填充器 + 任务状态机；支持 JobsDB 外部 ATS 自动入队、163 邮箱 IMAP 岗位邀约监听、多步向导 / 开放题 AI 草稿 / 截图留证，验证码或登录页自动暂停待人工处理。
+- **📧 微信群岗位 Excel → 邮件自动投递**：`wechat-bridge/bridge.py` 监控微信 FileStorage 目录解析岗位表，AI 判匹配并按邮件命名要求生成主题，附简历 PDF 通过 163 SMTP 自动发信（需配置 163 授权码，见下文）。
+- **🪟 静默窗口可点开查看**：浏览器窗口最小化到任务栏而非移出屏幕，不主动弹窗占屏，点任务栏图标即可查看实时进度。
 - **🔐 本地化数据**：SQLite 单文件存储，配置/登录态/投递记录全部本地；配置接口密码不回显（WRITE_ONLY）。
 
 | 地区 | 从哪里开始 | 可完成的操作 |
 | --- | --- | --- |
-| 香港 | JobsDB、OfferToday | JobsDB 默认只采集，可在「投递分析」点职位前往原站。JobsDB 多步申请仍属实验功能，OfferToday 完整发送流程仍待实账验证。 |
+| 香港 | JobsDB、OfferToday、CTgoodjobs、eFinancialCareers | JobsDB 默认只采集，外部 ATS 网申自动入队；CTgoodjobs 搜索后会触发 Cloudflare 验证，等待通过后采集；eFinancialCareers 用 offscreen 有头避免 403，香港站统一使用繁体/英文简历。 |
+| 内地校园 | 牛客网、应届生 | 牛客 `/jobs/intern/center`、应届生搜索页采集；未登录时详情 JD 可能被登录墙截断，需先 `POST /api/<p>/login` 登录。 |
 | 内地 | 实习僧、Boss直聘 | 配置城市、关键词和简历，登录平台后运行任务。实习僧需在原站选择附件简历。另有智联、猎聘和 51job 的配置入口。 |
 
 ## 首次启动
@@ -65,7 +69,7 @@ macOS 和 Linux 在仓库根目录运行 `./gradlew bootRun`。源码首次启�
 
 | 配置 | 说明 |
 |---|---|
-| 标题必含关键词 | 仅实习僧 / OfferToday / JobsDB：岗位标题须包含其中之一才投递；**留空 = 不限制** |
+| 标题必含关键词 | 实习僧 / OfferToday / JobsDB 及 4 个新平台（CTgoodjobs / eFinancialCareers / 牛客网 / 应届生）：岗位标题须包含其中之一才投递；**留空 = 不限制** |
 | 排除关键词 | 标题或公司名命中即跳过（按自己的求职方向填写），与黑名单互补 |
 | AI 开关 | 招呼语 / Cover Letter 按平台开关，关闭用固定模板 |
 | 投递间隔 | 每两次投递的等待秒数 |
@@ -82,7 +86,18 @@ macOS 和 Linux 在仓库根目录运行 `./gradlew bootRun`。源码首次启�
 | 智联招聘 | 需在 App/网页设置默认投递简历，否则投递失败；有投递上限 |
 | 猎聘 | 默认打招呼无上限、主动发消息有上限；需绑定微信扫码 |
 | 51job | 岗位与投递限制较多，谨慎使用 |
-| JobsDB / OfferToday | 香港站；关键词建议英文（internship 等）；Quick apply 为多步表单 |
+| JobsDB / OfferToday | 香港站；关键词建议英文（internship 等）；Quick apply 为多步表单，外部 ATS 入 `/applyform.html` 队列 |
+| CTgoodjobs | 香港站；搜索跳转 `/jobs/<slug>-jobs` 后需等 Cloudflare 验证（最长 45 秒），英文关键词 |
+| eFinancialCareers | 香港站；金融岗位为主，用 offscreen 有头模式规避 403，香港简历 |
+| 牛客网 | 内地校园；`/jobs/intern/center` 采集，登录弹窗自动关闭，卡片 `a[href*="/jobs/detail/"]` |
+| 应届生 | 内地校园；搜索页采集，未登录时详情 JD 被登录墙截断，会与卡片摘要合并 |
+
+### 网申自动填充与微信群 Excel 邮件投递
+
+- 打开 `/applyform.html`：导入申请人资料 JSON（证件号、电话、地址等敏感字段在接口返回时脱敏）、查看网申任务队列、配置 163 邮箱监听与 SMTP 投递。
+- **163 邮箱配置**：监听用 `imap.163.com:993` + IMAP `ID` 命令 + 授权码；投递用 `smtp.163.com:465` + `AUTH LOGIN` + 授权码，附简历 PDF 发信。授权码需在 163 邮箱网页端开启 IMAP/SMTP 后获取，填入配置后才会实际收发信。
+- **微信群岗位 Excel**：`wechat-bridge/bridge.py` 仅依赖 `openpyxl`，支持 `--file <xlsx>` 单次导入、`--watch-dir <dir>` 监控目录、`--listen --group <群名>` 监听。按动态表头定位「投递邮箱 / 岗位 JD / 邮件命名要求」列，清洗粘连与多邮箱并按 `to_email + jd_fingerprint` 去重；AI 判匹配后按命名要求生成主题发信。详见 [wechat-bridge/README.md](wechat-bridge/README.md)。
+- **静默窗口行为**：浏览器启动后由 `WindowController` 通过 CDP 最小化到任务栏，不会主动弹窗占据桌面；点击任务栏图标可查看实时进度，此时不会被重新最小化。
 
 ---
 
@@ -108,11 +123,14 @@ macOS 和 Linux 在仓库根目录运行 `./gradlew bootRun`。源码首次启�
 front/            Next.js 静态导出（设置中心 + 平台页 + 投递数据看板，构建产物进 src/main/resources/dist）
 src/main/java/com/getjobs/
 ├── application/  controller · service · entity · mapper（每平台同构：config + data 两表）
+├── applyform/    网申自动填充：申请人资料库、通用表单填充器、任务状态机、163 IMAP 监听、邮件投递引擎
 ├── worker/       各平台投递 worker（boss/shixiseng/zhilian/liepin/51job/offertoday/jobsdb）
-│   └── utils/    KeywordFilter（通用过滤）、PlaywrightUtil 等
+│   ├── board/    通用 Board 引擎（BoardSpec / BoardWorker / BoardService）：4 个新平台共享
+│   └── utils/    KeywordFilter（通用过滤）、WindowController（窗口最小化）、PlaywrightUtil 等
 └── worker/manager/
     ├── PlaywrightManager.java      共享浏览器：登录检测 / 扫码 / Cookie 生命周期
     └── PlatformTaskBrowser.java    任务浏览器：每平台独立实例 + 持久化 profile + 单线程，平台间并发
+wechat-bridge/    微信群岗位 Excel 解析与桥接脚本（openpyxl + 标准库 urllib）
 ```
 
 ## 维护与发布
@@ -123,6 +141,7 @@ src/main/java/com/getjobs/
 
 | 日期 | 内容 |
 |---|---|
+| 2026-12-24 | 新增 4 个平台（CTgoodjobs / eFinancialCareers / 牛客网 / 应届生，通用 Board 引擎）；上线网申自动填充（`/applyform.html` + 申请人资料库 + 通用 filler + JobsDB 外部 ATS 入队 + 163 IMAP 监听）；新增微信群岗位 Excel 邮件自动投递引擎与 `wechat-bridge`；窗口改为最小化到任务栏可点开查看；修复 Git 浅克隆 pack 与空表列探测迁移 |
 | 2026-11-26 | 统一设置中心与投递看板：4 个设置页合并为 `/settings` 四个分区，新增首页引导、任务进度面板、每日日报与有回复岗位看板；品牌统一为 InternBridge |
 | 2026-11-26 | 修复 51job / 猎聘投递任务未注入页面导致 0 投递的问题；猎聘单关键词失败容错与分页等待放宽 |
 | 2026-11-26 | 移除法律 / 猎头 / 腾讯 / 字节方向的硬编码筛选（个人定制需求），公司/岗位屏蔽统一走配置化的全局黑名单与排除关键词 |

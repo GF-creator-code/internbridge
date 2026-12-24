@@ -112,12 +112,40 @@ public class JobsdbJobService implements JobPlatformService {
         }
     }
 
+    /** 停止指令发出后，等待任务自行退出的宽限时间 */
+    private static final long FORCE_RESET_GRACE_MS = 15_000L;
+
     @Override
     public void stopDelivery() {
-        if (isRunning) {
-            log.info("收到停止 JobsDB 投递任务的请求");
-            shouldStop = true;
+        if (!isRunning) {
+            return;
         }
+        log.info("收到停止 JobsDB 投递任务的请求");
+        shouldStop = true;
+
+        // shouldStop 只在投递流程的检查点生效；如果任务卡在某个 Playwright 调用里，
+        // 它永远看不到这个标志，isRunning 就会一直是 true，把“开始投递”永久堵死。
+        // 给它一段时间自行退出，超时就强制复位状态，至少让界面能重新发起任务。
+        new Thread(() -> {
+            long deadline = System.currentTimeMillis() + FORCE_RESET_GRACE_MS;
+            while (isRunning && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            if (isRunning) {
+                log.warn("JobsDB 投递任务在 {} 秒内未响应停止指令，强制复位运行状态（后台可能仍有残留操作）",
+                        FORCE_RESET_GRACE_MS / 1000);
+                isRunning = false;
+                try {
+                    playwrightManager.resumeJobsdbMonitoring();
+                } catch (Exception ignored) {
+                }
+            }
+        }, "Jobsdb-stop-watchdog").start();
     }
 
     @Override

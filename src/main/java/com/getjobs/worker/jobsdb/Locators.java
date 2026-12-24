@@ -58,6 +58,6 @@ public final class Locators {
     /** 申请表单继续按钮文案 */
     public static final String APPLY_CONTINUE_TEXT = "Continue";
 
-    /** 申请表单提交按钮文案候选 */
-    public static final String APPLY_SUBMIT_TEXTS = "Submit application,Submit,Submit application and continue";
+    /** 申请表单提交按钮文案候选（SEEK 的确认页按钮文案常见为 Send application） */
+    public static final String APPLY_SUBMIT_TEXTS = "Send application,Submit application,Submit,Submit application and continue";
 }

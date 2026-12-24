@@ -14,6 +14,10 @@ public enum Platform {
     SHIXISENG("实习僧"),
     OFFERTODAY("OfferToday"),
     JOBSDB("JobsDB"),
+    CTGOODJOBS("CTgoodjobs"),
+    EFINANCIALCAREERS("eFinancialCareers"),
+    NOWCODER("牛客网"),
+    YINGJIESHENG("应届生"),
     UNKNOWN("未知平台");
 
     // 获取枚举值的描述
