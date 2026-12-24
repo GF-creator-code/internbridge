@@ -22,6 +22,14 @@ export default function ContentArea({ children }: { children: ReactNode }) {
         return 'accent-violet'
       case '/zhilian':
         return 'accent-sky'
+      case '/ctgoodjobs':
+        return 'accent-emerald'
+      case '/efinancialcareers':
+        return 'accent-indigo'
+      case '/nowcoder':
+        return 'accent-teal'
+      case '/yingjiesheng':
+        return 'accent-orange'
       case '/global-config':
         return 'accent-rose'
       default:

@@ -45,7 +45,11 @@ public class DeliveryStatsService {
             new PlatformSpec("liepin", "猎聘", "liepin_data", "delivered", "create_time", "job_title", "comp_name"),
             new PlatformSpec("job51", "51job", "job51_data", "delivered", "create_time", "job_title", "comp_name"),
             new PlatformSpec("offertoday", "OfferToday", "offertoday_data", "delivery_status", "create_time", "job_title", "company_name"),
-            new PlatformSpec("jobsdb", "JobsDB", "jobsdb_data", "delivery_status", "create_time", "job_title", "company_name")
+            new PlatformSpec("jobsdb", "JobsDB", "jobsdb_data", "delivery_status", "create_time", "job_title", "company_name"),
+            new PlatformSpec("ctgoodjobs", "CTgoodjobs", "ctgoodjobs_data", "delivery_status", "create_time", "job_title", "company_name"),
+            new PlatformSpec("efinancialcareers", "eFinancialCareers", "efinancialcareers_data", "delivery_status", "create_time", "job_title", "company_name"),
+            new PlatformSpec("nowcoder", "牛客网", "nowcoder_data", "delivery_status", "create_time", "job_title", "company_name"),
+            new PlatformSpec("yingjiesheng", "应届生", "yingjiesheng_data", "delivery_status", "create_time", "job_title", "company_name")
     );
 
     /** 视为「已投递」的状态值 */

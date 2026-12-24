@@ -64,6 +64,9 @@ public class Boss {
     /** 当前关键词的岗位列表页 URL，投递过程中页面被带到聊天页时用它回来 */
     private volatile String currentListUrl;
 
+    /** 被 Boss 403 风控页拦住时置 true，整个任务立即中止（否则会一直重试列表页空转刷风控） */
+    private volatile boolean blockedByRisk = false;
+
     /** Boss 首页，UI 搜索的入口 */
     private static final String BOSS_HOME_URL = "https://www.zhipin.com";
     /**
@@ -115,6 +118,9 @@ public class Boss {
                 break;
             }
             postJobByCity(cityCode);
+            if (blockedByRisk) {
+                break;
+            }
             if (shouldStopCallback != null && Boolean.TRUE.equals(shouldStopCallback.get())) {
                 progressCallback.accept("用户取消投递", 0, 0);
                 break;
@@ -232,6 +238,9 @@ public class Boss {
                 progressCallback.accept("用户取消投递", 0, 0);
                 return;
             }
+            if (blockedByRisk) {
+                return;
+            }
 
             int postCount = 0;
             // 使用 URLEncoder 对关键词进行编码
@@ -335,6 +344,10 @@ public class Boss {
 
                 // 重新获取卡片，避免元素过期
                 ensureOnJobList();
+                if (blockedByRisk) {
+                    progressCallback.accept("Boss 触发 403 风控，任务中止，请稍后重试", 0, 0);
+                    return;
+                }
                 cards = page.locator("//ul[contains(@class, 'rec-job-list')]//li[contains(@class, 'job-card-box')]");
                 // 在点击卡片时同步等待岗位详情接口返回，随后解析并入库
                 Response detailResp = null;
@@ -708,6 +721,12 @@ public class Boss {
         try {
             String url = page.url();
             if (url != null && url.contains("/web/geek/jobs")) {
+                return;
+            }
+            // 403 风控页：继续「返回列表页」只会一次次撞 403、越刷越封 —— 标记后让任务立即中止
+            if (url != null && (url.contains("/web/passport/zp/403") || url.contains("403.html"))) {
+                blockedByRisk = true;
+                log.error("Boss 触发 403 风控页，停止本次投递：{}", url);
                 return;
             }
             if (currentListUrl == null || currentListUrl.isBlank()) {
@@ -1737,16 +1756,18 @@ public class Boss {
 
         try {
             String result = aiService.sendRequest(requestMessage);
-            if (result == null) {
-                return new AiMessageDecision(false, config.getSayHi());
+            if (result == null || result.isBlank()) {
+                // 匹配度必须经过 AI 判定：拿不到判定结果就不能仅凭关键词放行
+                log.warn("AI未返回判定结果，跳过当前岗位 | 岗位：{}", jobName);
+                return new AiMessageDecision(true, null);
             }
             if (isAiRejectResponse(result)) {
                 return new AiMessageDecision(true, null);
             }
             return new AiMessageDecision(false, result);
         } catch (Exception e) {
-            log.warn("AI请求失败，使用原有打招呼语: {}", e.getMessage());
-            return new AiMessageDecision(false, config.getSayHi());
+            log.warn("AI请求失败，跳过当前岗位（匹配度未经判定）: {}", e.getMessage());
+            return new AiMessageDecision(true, null);
         }
     }
 

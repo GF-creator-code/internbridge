@@ -22,6 +22,12 @@ const groups = [
   { title: '香港', links: [
     { href: '/offertoday', label: 'OfferToday', icon: BiBriefcase },
     { href: '/jobsdb', label: 'JobsDB', icon: BiBriefcase },
+    { href: '/ctgoodjobs', label: 'CTgoodjobs', icon: BiBriefcase },
+    { href: '/efinancialcareers', label: 'eFinancialCareers', icon: BiBriefcase },
+  ] },
+  { title: '内地校园', links: [
+    { href: '/nowcoder', label: '牛客网', icon: BiBriefcase },
+    { href: '/yingjiesheng', label: '应届生', icon: BiBriefcase },
   ] },
 ]
 

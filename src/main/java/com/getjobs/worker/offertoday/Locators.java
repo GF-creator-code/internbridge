@@ -55,8 +55,11 @@ public final class Locators {
     /** 登录弹窗提交按钮（密码步骤） */
     public static final String LOGIN_SUBMIT_BUTTON = "button:has-text('登入'), button:has-text('登錄'), button:has-text('登 入')";
 
-    /** 详情页投递入口文案 */
-    public static final String APPLY_ENTRY_TEXT = "傳送投遞消息";
+    /** 详情页投递入口文案（2026-12 实测改成「傳送訊息」，元素为 #J_apply） */
+    public static final String APPLY_ENTRY_TEXT = "傳送訊息";
+
+    /** 详情页投递入口的稳定 id（文案会变，id 不变） */
+    public static final String APPLY_ENTRY_ID = "#J_apply";
 
     /** 详情页投递同意勾选（checkbox） */
     public static final String APPLY_CONSENT_CHECKBOX = "input[type='checkbox']";

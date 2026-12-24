@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.getjobs.application.entity.CookieEntity;
 import com.getjobs.application.service.CookieService;
+import com.getjobs.worker.utils.BrowserResolver;
 import com.getjobs.worker.utils.PlaywrightUtil;
+import com.getjobs.worker.utils.WindowController;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.options.Cookie;
@@ -84,6 +86,7 @@ public class PlatformTaskBrowser {
             try {
                 return task.apply(runner.page);
             } finally {
+                closeExtraPages(runner);
                 saveCookies(runner);
             }
         });
@@ -124,6 +127,29 @@ public class PlatformTaskBrowser {
         log.info("已释放全部平台任务浏览器");
     }
 
+    /**
+     * 任务执行期间新打开的详情页 / 标签页如果没被关掉，会越积越多（实测 JobsDB 堆到 13+ 个标签页，
+     * 页面树越重越容易把 Playwright driver 拖慢甚至卡死）。任务结束后统一关掉多余页面，只保留主页面。
+     */
+    private void closeExtraPages(Runner runner) {
+        try {
+            if (runner.context == null) {
+                return;
+            }
+            for (Page p : new ArrayList<>(runner.context.pages())) {
+                if (p == runner.page) {
+                    continue;
+                }
+                try {
+                    p.close();
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception e) {
+            log.debug("清理平台 {} 多余标签页失败: {}", runner.platform, e.getMessage());
+        }
+    }
+
     private void closeQuietly(java.lang.Runnable closer, String platform) {
         try {
             closer.run();
@@ -134,44 +160,94 @@ public class PlatformTaskBrowser {
 
     private void ensureStarted(Runner runner) {
         try {
-            if (runner.context != null && runner.page != null && !runner.page.isClosed()) {
-                return;
+            if (runner.context != null) {
+                // 主页面被关掉但上下文还在：复用上下文补开一个标签页，不用整套重建
+                if (runner.page == null || runner.page.isClosed()) {
+                    List<Page> pages = runner.context.pages();
+                    runner.page = pages.isEmpty() ? runner.context.newPage() : pages.get(0);
+                    runner.page.setDefaultTimeout(30_000);
+                }
+                if (runner.page != null && !runner.page.isClosed()) {
+                    return;
+                }
             }
         } catch (Exception ignored) {
         }
+
+        // 走到这里说明浏览器窗口/进程已失效：先把旧资源尽力回收，再重新拉起
+        closeQuietly(() -> {
+            if (runner.page != null) runner.page.close();
+        }, runner.platform);
+        closeQuietly(() -> {
+            if (runner.context != null) runner.context.close();
+        }, runner.platform);
+        closeQuietly(() -> {
+            if (runner.playwright != null) runner.playwright.close();
+        }, runner.platform);
+        runner.page = null;
+        runner.context = null;
+        runner.playwright = null;
+        // 重建后的浏览器要重新从 DB 注入 Cookie
+        runner.firstRun = true;
 
         log.info("启动平台任务浏览器: {}", runner.platform);
         if (runner.playwright == null) {
             runner.playwright = Playwright.create();
         }
         Path userDataDir = Paths.get(System.getProperty("user.dir"), "browser-data-tasks", runner.platform);
-        boolean offscreen = !"normal".equalsIgnoreCase(taskWindowMode);
-        List<String> launchArgs = new ArrayList<>(List.of(
-                "--test-type",
-                "--disable-session-crashed-bubble",
-                "--hide-crash-restore-bubble",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--no-proxy-server",
-                "--proxy-bypass-list=*",
-                "--disable-blink-features=AutomationControlled"));
-        if (offscreen) {
-            // headful 但移出屏幕：不触发无头检测，又不在桌面堆窗口；扫码时从任务栏点图标调出
-            launchArgs.add("--window-position=-32000,-32000");
-            launchArgs.add("--window-size=1680,1050");
+        boolean headless = "headless".equalsIgnoreCase(taskWindowMode);
+        boolean offscreen = !headless && !"normal".equalsIgnoreCase(taskWindowMode);
+        // 浏览器适配：跟共享浏览器用同一套解析逻辑（Chrome/Edge/Brave/... 优先，退 Playwright 自带）
+        BrowserResolver.Choice browser = BrowserResolver.resolve();
+        BrowserType.LaunchPersistentContextOptions launchOptions = new BrowserType.LaunchPersistentContextOptions()
+                .setHeadless(headless)
+                .setSlowMo(headless ? 0 : 30)
+                .setViewportSize(null);
+        BrowserType engine;
+        if (browser.engine() == BrowserResolver.Engine.FIREFOX) {
+            engine = runner.playwright.firefox();
+        } else if (browser.engine() == BrowserResolver.Engine.WEBKIT) {
+            engine = runner.playwright.webkit();
         } else {
-            launchArgs.add("--start-maximized");
+            engine = runner.playwright.chromium();
+            List<String> launchArgs = new ArrayList<>(List.of(
+                    "--test-type",
+                    "--disable-session-crashed-bubble",
+                    "--hide-crash-restore-bubble",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--no-proxy-server",
+                    "--proxy-bypass-list=*",
+                    "--disable-blink-features=AutomationControlled",
+                    // 最小化/被遮挡时仍保持 JS 计时器与渲染正常运行，避免任务卡顿
+                    "--disable-background-timer-throttling",
+                    "--disable-backgrounding-occluded-windows",
+                    "--disable-renderer-backgrounding",
+                    "--disable-features=CalculateNativeWinOcclusion"));
+            if (offscreen) {
+                // 静默模式：窗口留在正常位置，启动后由 WindowController 通过 CDP 最小化到任务栏。
+                // 不再用 --window-position=-32000,-32000：那样任务栏图标点开也看不到内容。
+                launchArgs.add("--window-size=1680,1050");
+            } else {
+                launchArgs.add("--start-maximized");
+            }
+            launchOptions.setExecutablePath(browser.executable());
+            launchOptions.setArgs(launchArgs);
         }
-        runner.context = runner.playwright.chromium().launchPersistentContext(userDataDir,
-                new BrowserType.LaunchPersistentContextOptions()
-                        .setExecutablePath(resolveBrowserExecutable())
-                        .setHeadless(false)
-                        .setSlowMo(30)
-                        .setViewportSize(null)
-                        .setArgs(launchArgs));
+        log.info("平台任务浏览器引擎: {} ({})", browser.label(), browser.engine());
+        runner.context = engine.launchPersistentContext(userDataDir, launchOptions);
+        if (offscreen) {
+            WindowController.start("task-" + runner.platform, runner.context);
+        }
         List<Page> pages = runner.context.pages();
         runner.page = pages.isEmpty() ? runner.context.newPage() : pages.get(0);
         runner.page.setDefaultTimeout(30_000);
+        // 先把 DB 里的最新 Cookie 注入，再 warmUp：warmUpBoss 靠页面是不是「登录/注册」判断登录态，
+        // 新起的任务浏览器 profile 可能还停留在旧的/已失效的 Cookie 上，不先注入就会直接预热失败。
+        if (runner.firstRun) {
+            injectCookies(runner);
+            runner.firstRun = false;
+        }
         boolean warmedUp = warmUp(runner);
         if (!warmedUp) {
             throw new IllegalStateException("平台 " + runner.platform + " 需要先完成登录/安全验证：任务窗口已移至屏幕外，请从任务栏点击 Chrome 图标调出窗口操作");
@@ -307,34 +383,5 @@ public class PlatformTaskBrowser {
             log.warn("解析 Cookie JSON 失败: {}", e.getMessage());
         }
         return cookies;
-    }
-
-    /** 本机没装 Google Chrome 时，回退到 Playwright 自带的 Chromium 可执行文件。 */
-    private static Path resolveBrowserExecutable() {
-        String local = System.getenv("LOCALAPPDATA");
-        String[] chromeCandidates = {
-                local == null ? null : local + "\\Google\\Chrome\\Application\\chrome.exe",
-                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-                "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
-        };
-        for (String c : chromeCandidates) {
-            if (c != null && Files.exists(Path.of(c))) return Path.of(c);
-        }
-        if (local != null) {
-            Path pw = Path.of(local, "ms-playwright");
-            if (Files.isDirectory(pw)) {
-                try (java.util.stream.Stream<Path> s = Files.list(pw)) {
-                    java.util.Optional<Path> exe = s
-                            .filter(Files::isDirectory)
-                            .filter(d -> d.getFileName().toString().startsWith("chromium-"))
-                            .map(d -> d.resolve("chrome-win64").resolve("chrome.exe"))
-                            .filter(Files::exists)
-                            .findFirst();
-                    if (exe.isPresent()) return exe.get();
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        throw new IllegalStateException("找不到可用的 Chrome / Playwright Chromium 浏览器");
     }
 }

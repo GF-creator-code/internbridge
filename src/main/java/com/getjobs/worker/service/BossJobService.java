@@ -53,7 +53,8 @@ public class BossJobService implements JobPlatformService {
             progressCallback.accept(JobProgressMessage.info(PLATFORM, "检查登录态（Cookie 表）..."));
 
             // 投递任务全走任务浏览器（PlatformTaskBrowser），共享浏览器不再为此拉起。
-            // Cookie 表有记录就放行，真正登录验证由任务浏览器的预热 / worker 内部处理。
+            // Cookie 表没有登录态也放行：任务浏览器会弹出 Boss 登录页（task-window=normal 时
+            // 直接可见），用户扫码后由预热检测到登录再放行，避免在 Controller 层被拦死。
             boolean hasLoginCookie = false;
             try {
                 var loginCookie = cookieService.getCookieByPlatform(PLATFORM);
@@ -62,8 +63,8 @@ public class BossJobService implements JobPlatformService {
             } catch (Exception ignored) {
             }
             if (!hasLoginCookie) {
-                progressCallback.accept(JobProgressMessage.error(PLATFORM, "请先登录Boss直聘（Cookie 表无登录态）"));
-                return;
+                progressCallback.accept(JobProgressMessage.warning(PLATFORM,
+                        "Cookie 表无登录态，将弹出 Boss 登录页等待扫码"));
             }
             // 通过校验后再标记运行
             isRunning = true;

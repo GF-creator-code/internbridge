@@ -1,6 +1,7 @@
 package com.getjobs.worker.shixiseng;
 
 import com.getjobs.application.entity.ShixisengJobDataEntity;
+import com.getjobs.application.service.AiService;
 import com.getjobs.application.service.ShixisengService;
 import com.getjobs.application.service.GlobalBlacklistService;
 import com.getjobs.worker.utils.Job;
@@ -58,6 +59,7 @@ public class ShiXiSeng {
 
     private final ShixisengService shixisengService;
     private final GlobalBlacklistService globalBlacklistService;
+    private final AiService aiService;
 
     /** 全局黑名单快照：prepare 时加载，本任务周期内复用 */
     private volatile java.util.Set<String> blackCompanies = java.util.Set.of();
@@ -111,6 +113,11 @@ public class ShiXiSeng {
             for (String keyword : config.getKeywords()) {
                 if (shouldStop() || loginRequired || dailyLimitReached) {
                     sendProgress(dailyLimitReached ? "已达实习僧每日投递上限（200次），任务中止" : "用户取消投递或需要登录", null, null);
+                    break;
+                }
+                if (aiService.isAiQuotaExhausted()) {
+                    log.error("AI 余额不足，匹配识别已熔断，实习僧任务中止");
+                    sendProgress("AI 余额不足，匹配识别已熔断，任务中止（充值后请重新开始）", null, null);
                     break;
                 }
                 deliverByKeyword(keyword);
@@ -297,6 +304,10 @@ public class ShiXiSeng {
                     sendProgress("用户取消投递或需要登录", null, null);
                     return false;
                 }
+                if (aiService.isAiQuotaExhausted()) {
+                    sendProgress("AI 余额不足，匹配识别已熔断，任务中止（充值后请重新开始）", null, null);
+                    return false;
+                }
 
                 try {
                     // 通用关键词过滤：排除词命中标题/公司即跳过；必含词为空则不限标题
@@ -319,7 +330,7 @@ public class ShiXiSeng {
                         continue;
                     }
                     // 实习僧整站都是实习岗，必含词种子为空，不按标题里的「实习」二字过滤
-                    if (deliverOne(pj)) {
+                    if (deliverOne(pj, keyword)) {
                         resultList.add(buildJob(pj));
                     }
                 } catch (Exception clickEx) {
@@ -342,7 +353,7 @@ public class ShiXiSeng {
      *
      * @return 是否投递成功
      */
-    private boolean deliverOne(PageJob pj) {
+    private boolean deliverOne(PageJob pj, String keyword) {
         if (pj.detailUrl == null || pj.detailUrl.isEmpty()) {
             log.info("岗位【{}】缺少详情链接，跳过", pj.jobTitle);
             return false;
@@ -383,6 +394,21 @@ public class ShiXiSeng {
             Locator applyBtn = detail.locator(Locators.DELIVER_BTN);
             if (applyBtn.count() == 0) {
                 log.info("岗位【{}】未找到投递按钮，跳过", pj.jobTitle);
+                return false;
+            }
+
+            // 简历匹配识别：投递前让 AI 基于简历内容判断岗位是否匹配，不匹配直接跳过
+            String jd = "";
+            try {
+                jd = detail.locator("body").first().innerText();
+                if (jd.length() > 1800) {
+                    jd = jd.substring(0, 1800);
+                }
+            } catch (Exception ignored) {
+            }
+            AiService.MatchDecision decision = aiService.judgeAndDraft(
+                    "shixiseng", keyword, pj.companyName, pj.jobTitle, jd, null);
+            if (!decision.matched()) {
                 return false;
             }
 

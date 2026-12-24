@@ -17,8 +17,10 @@ import org.springframework.context.annotation.Scope;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -113,6 +115,11 @@ public class OfferToday {
                     sendProgress("用户取消投递或需要登录", null, null);
                     break;
                 }
+                if (aiService.isAiQuotaExhausted()) {
+                    log.error("AI 余额不足，匹配识别已熔断，OfferToday 任务中止");
+                    sendProgress("AI 余额不足，匹配识别已熔断，任务中止（充值后请重新开始）", null, null);
+                    break;
+                }
                 deliverByKeyword(keyword);
             }
 
@@ -175,6 +182,10 @@ public class OfferToday {
                     sendProgress("用户取消投递或需要登录", null, null);
                     return;
                 }
+                if (aiService.isAiQuotaExhausted()) {
+                    sendProgress("AI 余额不足，匹配识别已熔断，任务中止（充值后请重新开始）", null, null);
+                    return;
+                }
                 if (delivered >= MAX_DELIVER_PER_KEYWORD) {
                     log.info("关键词【{}】达到单关键词投递上限 {}", keyword, MAX_DELIVER_PER_KEYWORD);
                     break;
@@ -230,23 +241,41 @@ public class OfferToday {
                 break;
             }
 
-            Locator cards = page.locator(Locators.CARD);
-            int count = cards.count();
-            for (int i = 0; i < count; i++) {
+            // 一次性在页面里把当屏所有卡片解析成数组，减少 Playwright 往返。
+            // 逐卡 locator.count()/innerText() 每张卡要发 5+ 条命令，实测在站点
+            // 前端渲染抖动时容易把 Playwright 连接卡死（线程挂在 queryCount 上）。
+            List<Map<String, Object>> cardsData = new ArrayList<>();
+            try {
+                Object raw = page.evaluate("() => [...document.querySelectorAll('div.otdJobCard')].map(c => {\n"
+                        + "  const a = c.querySelector('.jobCardTitle a[href*=\"/hk/job/\"]');\n"
+                        + "  if (!a) return null;\n"
+                        + "  const co = c.querySelector('a[href*=\"/hk/company/\"]');\n"
+                        + "  return { href: a.getAttribute('href') || '', title: (a.innerText || '').trim(), "
+                        + "           cardText: (c.innerText || ''), company: co ? (co.innerText || '').trim() : '' };\n"
+                        + "}).filter(Boolean)");
+                if (raw instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof Map<?, ?> m) {
+                            Map<String, Object> item = new HashMap<>();
+                            m.forEach((k, v) -> item.put(String.valueOf(k), v));
+                            cardsData.add(item);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("解析职位卡失败: {}", e.getMessage());
+            }
+
+            int count = cardsData.size();
+            for (Map<String, Object> c : cardsData) {
                 try {
-                    Locator card = cards.nth(i);
-                    String cardText = safeInnerText(card);
+                    String cardText = str(c.get("cardText"));
                     if (!isInternCard(cardText)) {
                         continue;
                     }
-
-                    Locator titleLink = card.locator(Locators.CARD_TITLE_LINK).first();
-                    if (titleLink.count() == 0) {
-                        continue;
-                    }
-                    String href = titleLink.getAttribute("href");
-                    String title = titleLink.innerText();
-                    if (href == null || href.isBlank() || title == null || title.isBlank()) {
+                    String href = str(c.get("href"));
+                    String title = str(c.get("title"));
+                    if (href.isBlank() || title.isBlank()) {
                         continue;
                     }
 
@@ -257,8 +286,8 @@ public class OfferToday {
 
                     PageJob pj = new PageJob();
                     pj.jobId = jobId;
-                    pj.jobTitle = title.trim();
-                    pj.companyName = safeText(card.locator(Locators.CARD_COMPANY_LINK).first());
+                    pj.jobTitle = title;
+                    pj.companyName = str(c.get("company"));
                     pj.salary = extractSalary(cardText);
                     pj.location = "";
                     pj.detailUrl = href.startsWith("http") ? href : Locators.JOB_URL_PREFIX + href;
@@ -318,9 +347,31 @@ public class OfferToday {
             navigate(detail, pj.detailUrl);
             PlaywrightUtil.sleep(2);
 
-            Locator entry = detail.locator("text=" + Locators.APPLY_ENTRY_TEXT).first();
+            Locator entry = detail.locator(Locators.APPLY_ENTRY_ID).first();
+            if (entry.count() == 0) {
+                entry = detail.locator("text=" + Locators.APPLY_ENTRY_TEXT).first();
+            }
             if (entry.count() == 0) {
                 log.info("岗位【{}】未找到投递入口，跳过", pj.jobTitle);
+                return false;
+            }
+
+            String jd = safeInnerText(detail.locator("body").first());
+            if (jd.length() > 1800) {
+                jd = jd.substring(0, 1800);
+            }
+
+            // 简历匹配识别 + 繁體中文招呼语：AI 依据简历内容判定是否匹配，不匹配直接跳过
+            String greeting;
+            if (config.isEnableAi()) {
+                AiService.MatchDecision decision = aiService.judgeAndDraft(
+                        "offertoday", keyword, pj.companyName, pj.jobTitle, jd, FALLBACK_GREETING);
+                greeting = decision.matched() ? decision.text() : null;
+            } else {
+                greeting = FALLBACK_GREETING;
+            }
+            if (greeting == null) {
+                log.info("AI 判定不适合投递，跳过：{} | {}", pj.companyName, pj.jobTitle);
                 return false;
             }
 
@@ -333,17 +384,6 @@ public class OfferToday {
             if (isLoginDialogVisible(detail)) {
                 log.warn("OfferToday 登录态失效，中断本次投递");
                 loginRequired = true;
-                return false;
-            }
-
-            String jd = safeInnerText(detail.locator("body").first());
-            if (jd.length() > 1800) {
-                jd = jd.substring(0, 1800);
-            }
-
-            String greeting = config.isEnableAi() ? generateGreeting(keyword, pj.jobTitle, jd) : FALLBACK_GREETING;
-            if (greeting == null) {
-                log.info("AI 判定不适合投递，跳过：{} | {}", pj.companyName, pj.jobTitle);
                 return false;
             }
 
@@ -480,48 +520,23 @@ public class OfferToday {
 
     private boolean isLoginDialogVisible(Page detail) {
         try {
-            Locator pwd = detail.locator("input[type='password']:visible");
-            if (pwd.count() > 0) {
+            // 站点反爬蜜罐：详情页常驻一个 <input type="password" name="fake_password">（opacity:0），
+            // Playwright 的 :visible 仍把它算可见 —— 不能用 :visible 直接判断登录弹窗。
+            Object found = detail.evaluate("() => [...document.querySelectorAll('input[type=password]')].some(p => {\n"
+                    + "  if (!p.offsetParent) return false;\n"
+                    + "  if (p.name === 'fake_password' || p.tabIndex < 0) return false;\n"
+                    + "  const st = getComputedStyle(p);\n"
+                    + "  if (parseFloat(st.opacity || '1') < 0.5) return false;\n"
+                    + "  const r = p.getBoundingClientRect();\n"
+                    + "  return r.width > 20 && r.height > 10;\n"
+                    + "})");
+            if (Boolean.TRUE.equals(found)) {
                 return true;
             }
             return containsText(detail, "10s 註冊") || containsText(detail, "10s 注册");
         } catch (Exception e) {
             return false;
         }
-    }
-
-    private String generateGreeting(String keyword, String jobName, String jd) {
-        try {
-            AiEntity aiConfig = aiService.getAiConfig();
-            String introduce = (aiConfig != null && aiConfig.getIntroduce() != null) ? aiConfig.getIntroduce() : "";
-            String prompt = (aiConfig != null) ? aiConfig.getPrompt() : null;
-
-            String request = (prompt != null && !prompt.isBlank() && !prompt.equals("请在此填写AI提示词模板"))
-                    ? String.format(prompt, introduce, keyword, jobName, jd, FALLBACK_GREETING)
-                    : "请基于以下信息生成简洁友好的中文打招呼语，不超过80字：\n"
-                    + "个人介绍：" + introduce + "\n"
-                    + "关键词：" + keyword + "\n"
-                    + "职位名称：" + jobName + "\n"
-                    + "职位描述：" + jd + "\n"
-                    + "参考语：" + FALLBACK_GREETING;
-
-            String result = aiService.sendRequest(request);
-            if (result == null || result.isBlank()) {
-                return FALLBACK_GREETING;
-            }
-            if (isAiRejectResponse(result)) {
-                return null;
-            }
-            return result.trim();
-        } catch (Exception e) {
-            log.warn("AI 生成招呼语失败，使用固定模板: {}", e.getMessage());
-            return FALLBACK_GREETING;
-        }
-    }
-
-    private boolean isAiRejectResponse(String result) {
-        return result != null
-                && result.trim().matches("(?i)^[*`'\"\\s]*false[*`'\"。.!！\\s]*$");
     }
 
     /**
@@ -531,12 +546,13 @@ public class OfferToday {
         if (cardText == null || cardText.isBlank()) {
             return false;
         }
-        for (String line : cardText.split("\n")) {
-            if ("實習".equals(line.trim())) {
-                return true;
-            }
+        // 站点改版后卡片不再固定带「實習」类型 chip（很多卡片首行是地点/活跃度，没有类型行），
+        // 改为宽松判定：卡片文本含 實習，或标题/正文含独立单词 Intern / Internship，即视为实习岗。
+        if (cardText.contains("實習")) {
+            return true;
         }
-        return false;
+        return java.util.regex.Pattern.compile("\\bintern(ship)?\\b", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(cardText).find();
     }
 
     private String extractJobId(String href) {
@@ -629,6 +645,10 @@ public class OfferToday {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private String str(Object o) {
+        return o == null ? "" : String.valueOf(o).trim();
     }
 
     private String safeInnerText(Locator locator) {
